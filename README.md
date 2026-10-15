@@ -1,98 +1,62 @@
 # AI Voice Agent
 
-A virtual voice assistant application that allows users to interact using their voice. The application uses:
-
-- **OpenAI's Whisper API** for speech-to-text conversion
-- **OpenAI's GPT models** for generating responses
-- **Amazon Polly** for converting text responses back to speech
+A Flask application for voice conversations in the browser. It uses OpenAI speech-to-text to transcribe recordings, a chat model to generate replies, and OpenAI text-to-speech to create audio playback.
 
 ## Features
 
-- Real-time voice recording
-- Speech-to-text transcription
-- AI-generated responses with Markdown formatting
-- Text-to-speech conversion
-- Visual feedback with loading animations
-- Toast notifications for errors and status updates
-- Audio playback controls:
-  - Play/pause audio playback
-  - Skip forward 10 seconds
-  - Skip backward 10 seconds
-  - Replay entire response
+- Browser-based voice recording, with transcription and conversational replies
+- Markdown response rendering, with Markdown removed for speech
+- Conversation context between requests
+- Audio playback controls for pausing, seeking, and replaying responses
+- Status and error notifications during recording and playback
 
-## Prerequisites
+Recordings are sent as compressed WebM audio and limited to 8 MB per request. The assistant keeps up to four recent conversation turns, with a combined 1,800-character history limit, to keep prompts and session cookies small.
 
-- Python 3.9+
-- OpenAI API key
-- AWS credentials with access to Amazon Polly
-- Docker and Docker Compose (for containerized deployment)
+## Requirements
 
-## Setup
+- Python 3.9 or later
+- An OpenAI API key
+- Docker and Docker Compose for containerized deployment
 
-### Local Development
+## Run locally
 
-1. Clone the repository
-2. Create a `.env` file based on the example below
-3. Install dependencies:
+1. Copy `.env.sample` to `.env` and set `OPENAI_API_KEY`.
+2. Install dependencies:
+
    ```bash
    pip install -r requirements.txt
    ```
-4. Run the application:
+
+3. Start the server:
+
    ```bash
-   flask run
+   python app.py
    ```
 
-### Docker Deployment
+The app listens on `http://127.0.0.1:5000` by default. Open it in a browser, allow microphone access, and select the microphone button to start a turn.
 
-1. Clone the repository
-2. Create a `.env` file with your API keys
-3. Build and run with Docker Compose:
-   ```bash
-   docker-compose up -d
-   ```
+## Run with Docker Compose
 
-## Environment Variables
+Set the required values in `.env`, then run:
 
-Create a `.env` file in the root directory with the following variables:
+```bash
+docker-compose up --build
+```
 
-## Usage
+## Configuration
 
-1. Open the application in your browser
-2. Click on the microphone icon to start speaking
-3. The application will:
-   - Transcribe your speech
-   - Generate an AI response with Markdown formatting
-   - Convert the response to speech (stripping Markdown for natural narration)
-   - Display both the transcription and formatted response text
-4. Audio playback controls:
-   - Use the play/pause button to control audio playback
-   - Skip forward or backward 10 seconds using skip controls
-   - Click "Replay Voice" to restart the audio response from the beginning
-   - Audio progress and duration are displayed during playback
-
-## Markdown Support
-
-The assistant's responses are formatted using Markdown, providing better readability and organization with:
-
-- **Headings** for structured information
-- **Lists** (bulleted and numbered) for sequential information
-- **Emphasis** (bold and italic) for important points
-- **Code blocks** for code examples or commands
-- **Links** for references to web resources
-- **Tables** for tabular data
-- **Blockquotes** for quotations or callouts
-
-## Error Handling
-
-The application provides comprehensive error handling with visual toast notifications:
-
-- **Error notifications** (red): Display when critical errors occur, such as microphone access issues, API failures, or audio playback problems
-- **Warning notifications** (yellow): Show for non-critical issues like short recordings or auto-play restrictions
-- **Success notifications** (green): Appear when processes complete successfully
-- **Info notifications** (blue): Provide helpful information about application state
-
-Notifications automatically dismiss after 5 seconds but can also be closed manually. All errors are also logged to the browser console for debugging.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | — | API key used for transcription, chat, and speech generation |
+| `OPENAI_BASE_URL` | SDK default | Optional OpenAI-compatible API endpoint |
+| `OPENAI_STT_MODEL` | `whisper-1` | Speech-to-text model |
+| `OPENAI_LLM_MODEL` | `gpt-4.1-nano` | Chat model |
+| `OPENAI_TTS_MODEL` | `tts-1` | Text-to-speech model |
+| `OPENAI_TTS_VOICE` | `onyx` | Voice used for speech generation |
+| `OPENAI_TTS_FORMAT` | `mp3` | Generated audio format |
+| `FLASK_SECRET_KEY` | Random per process | Flask session signing key; set a stable value for deployments |
+| `FLASK_DEBUG` | `0` | Set to `1` to enable Flask debug mode when running `app.py` directly |
 
 ## License
 
-MIT 
+MIT

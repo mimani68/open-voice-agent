@@ -13,6 +13,9 @@ class VoiceAssistant {
         this.pausePlayButton = document.getElementById('pausePlayButton');
         this.skipBackwardButton = document.getElementById('skipBackwardButton');
         this.skipForwardButton = document.getElementById('skipForwardButton');
+        this.audioProgress = document.getElementById('audioProgress');
+        this.currentTimeText = document.getElementById('currentTimeText');
+        this.durationText = document.getElementById('durationText');
         this.pauseIcon = document.getElementById('pauseIcon');
         this.playIcon = document.getElementById('playIcon');
         this.toastContainer = document.getElementById('toastContainer');
@@ -29,10 +32,14 @@ class VoiceAssistant {
         this.isRecording = false;
         this.isProcessing = false;
         this.stream = null;
-        this.lastAudioData = null;
+        this.lastAudioUrl = null;
+        this.recordingTimeout = null;
+        this.recordingMimeType = 'audio/webm';
         this.audioPlayer = null;
         this.isReplaying = false;
         this.isPaused = false;
+        this.audioFadeTimer = null;
+        this.audioFadeFrame = null;
 
         this.toastIcons = {
             error: `<svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"></path></svg>`,
@@ -50,6 +57,7 @@ class VoiceAssistant {
         this.pausePlayButton.addEventListener('click', this.handlePausePlayClick.bind(this));
         this.skipBackwardButton.addEventListener('click', this.handleSkipBackward.bind(this));
         this.skipForwardButton.addEventListener('click', this.handleSkipForward.bind(this));
+        this.audioProgress.addEventListener('input', this.handleProgressInput.bind(this));
     }
 
     showToast(message, type = 'info', duration = 5000) {
@@ -57,21 +65,20 @@ class VoiceAssistant {
         toast.className = `toast toast-${type}`;
         toast.innerHTML = `
             <div class="toast-icon">${this.toastIcons[type]}</div>
-            <div class="toast-message">${message}</div>
-            <div class="toast-close">
+            <div class="toast-message"></div>
+            <button type="button" class="toast-close" aria-label="Dismiss notification">
                 <svg viewBox="0 0 24 24">
                     <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"></path>
                 </svg>
-            </div>
+            </button>
             <div class="toast-progress">
                 <div class="toast-progress-bar"></div>
             </div>
         `;
 
+        toast.querySelector('.toast-message').textContent = message;
         this.toastContainer.appendChild(toast);
         const progressBar = toast.querySelector('.toast-progress-bar');
-        progressBar.style.animation = `shrink ${duration}ms linear forwards`;
-        progressBar.style.transformOrigin = 'left';
         void toast.offsetWidth;
         toast.classList.add('show');
 
@@ -111,23 +118,33 @@ class VoiceAssistant {
 
         if (this.isPaused) {
             this.audioPlayer.play();
+            this.schedulePlaybackFade(this.audioPlayer);
             this.isPaused = false;
             this.pauseIcon.classList.remove('hidden');
             this.playIcon.classList.add('hidden');
             this.pausePlayButton.classList.remove('paused');
+            this.pausePlayButton.setAttribute('aria-label', 'Pause response');
             this.statusText.textContent = this.isReplaying ? 'Replaying...' : 'Speaking...';
         } else {
             this.audioPlayer.pause();
+            this.cancelPlaybackFade();
             this.isPaused = true;
             this.pauseIcon.classList.add('hidden');
             this.playIcon.classList.remove('hidden');
             this.pausePlayButton.classList.add('paused');
+            this.pausePlayButton.setAttribute('aria-label', 'Resume response');
             this.statusText.textContent = 'Paused';
         }
     }
 
+    handleProgressInput() {
+        if (!this.audioPlayer || !Number.isFinite(this.audioPlayer.duration)) return;
+        this.audioPlayer.currentTime = Number(this.audioProgress.value);
+        this.updatePlaybackProgress();
+    }
+
     handleSkipForward() {
-        if (!this.audioPlayer) return;
+        if (!this.audioPlayer || !Number.isFinite(this.audioPlayer.duration)) return;
         const newTime = Math.min(this.audioPlayer.currentTime + 10, this.audioPlayer.duration);
         this.audioPlayer.currentTime = newTime;
         if (this.isPaused) {
@@ -145,6 +162,7 @@ class VoiceAssistant {
     }
 
     formatTime(seconds) {
+        if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
         const minutes = Math.floor(seconds / 60);
         const remainingSeconds = Math.floor(seconds % 60);
         return `${minutes}:${remainingSeconds < 10 ? '0' : ''}${remainingSeconds}`;
@@ -159,25 +177,88 @@ class VoiceAssistant {
         }
     }
 
+    cancelPlaybackFade() {
+        clearTimeout(this.audioFadeTimer);
+        this.audioFadeTimer = null;
+        if (this.audioFadeFrame !== null) {
+            cancelAnimationFrame(this.audioFadeFrame);
+            this.audioFadeFrame = null;
+        }
+    }
+
+    schedulePlaybackFade(player) {
+        this.cancelPlaybackFade();
+        if (player !== this.audioPlayer || player.paused || !Number.isFinite(player.duration)) return;
+
+        const fadeDuration = 0.15;
+        const remaining = player.duration - player.currentTime;
+        player.volume = 1;
+
+        const fadeOut = () => {
+            const updateVolume = () => {
+                if (player !== this.audioPlayer || player.paused || player.ended) {
+                    this.audioFadeFrame = null;
+                    return;
+                }
+
+                const timeRemaining = player.duration - player.currentTime;
+                player.volume = Math.max(0, Math.min(1, timeRemaining / fadeDuration));
+                if (timeRemaining > 0) {
+                    this.audioFadeFrame = requestAnimationFrame(updateVolume);
+                } else {
+                    this.audioFadeFrame = null;
+                }
+            };
+            updateVolume();
+        };
+
+        if (remaining <= fadeDuration) {
+            fadeOut();
+        } else {
+            this.audioFadeTimer = setTimeout(
+                fadeOut,
+                (remaining - fadeDuration) * 1000
+            );
+        }
+    }
+
     handleRepeatClick() {
-        if (this.isReplaying || !this.lastAudioData) return;
-        this.playAudioResponse(this.lastAudioData, true);
+        if (this.isReplaying || !this.lastAudioUrl) return;
+        this.playAudioResponse(this.lastAudioUrl, true);
     }
 
     async startRecording() {
         try {
+            this.cancelPlaybackFade();
+            if (this.audioPlayer) this.audioPlayer.pause();
+            this.audioPlayer = null;
+            this.releaseLastAudio();
+            this.isReplaying = false;
+            this.repeatButton.classList.remove('playing');
+            this.repeatButton.disabled = true;
+            this.disablePlaybackControls();
+            this.audioProgress.value = 0;
+            this.audioProgress.max = 0;
+            this.currentTimeText.textContent = '0:00';
+            this.durationText.textContent = '0:00';
             this.showLoadingState("Requesting microphone...");
             this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
             this.isRecording = true;
             this.isProcessing = false;
             this.assistantCircle.classList.remove('processing');
             this.assistantCircle.classList.add('listening');
+            this.assistantCircle.setAttribute('aria-label', 'Stop recording');
             this.micIcon.classList.add('hidden');
             this.loadingIcon.classList.add('hidden');
             this.waveIcon.classList.remove('hidden');
             this.statusText.textContent = 'Listening...';
 
-            this.mediaRecorder = new MediaRecorder(this.stream);
+            const recorderOptions = { audioBitsPerSecond: 32000 };
+            if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
+                recorderOptions.mimeType = 'audio/webm;codecs=opus';
+            }
+            this.mediaRecorder = new MediaRecorder(this.stream, recorderOptions);
+            this.recordingMimeType = this.mediaRecorder.mimeType || recorderOptions.mimeType || 'audio/webm';
             this.audioChunks = [];
             this.mediaRecorder.addEventListener('dataavailable', event => {
                 this.audioChunks.push(event.data);
@@ -185,7 +266,8 @@ class VoiceAssistant {
             this.mediaRecorder.addEventListener('stop', () => this.processAudio());
             this.mediaRecorder.start();
 
-            setTimeout(() => {
+            this.recordingTimeout = setTimeout(() => {
+                this.recordingTimeout = null;
                 if (this.isRecording) {
                     this.stopRecording();
                     this.showToast(`Maximum recording time reached (${this.MAX_RECORD_TIME} seconds). Processing your request.`, "info");
@@ -202,8 +284,13 @@ class VoiceAssistant {
 
     stopRecording() {
         if (!this.mediaRecorder || this.mediaRecorder.state === 'inactive') return;
-        this.mediaRecorder.stop();
-        this.stream.getTracks().forEach(track => track.stop());
+        clearTimeout(this.recordingTimeout);
+        this.recordingTimeout = null;
+        const recorder = this.mediaRecorder;
+        recorder.stop();
+        this.mediaRecorder = null;
+        this.stream?.getTracks().forEach(track => track.stop());
+        this.stream = null;
         this.showLoadingState("Processing your request...");
     }
 
@@ -212,6 +299,7 @@ class VoiceAssistant {
         this.isProcessing = true;
         this.assistantCircle.classList.remove('listening', 'speaking');
         this.assistantCircle.classList.add('processing');
+        this.assistantCircle.setAttribute('aria-label', 'Processing your request');
         this.waveIcon.classList.add('hidden');
         this.micIcon.classList.add('hidden');
         this.loadingIcon.classList.remove('hidden');
@@ -221,7 +309,8 @@ class VoiceAssistant {
     async processAudio() {
         try {
             this.showLoadingState("Converting speech to text...");
-            const audioBlob = new Blob(this.audioChunks, { type: 'audio/webm' });
+            const audioBlob = new Blob(this.audioChunks, { type: this.recordingMimeType });
+            this.audioChunks = [];
 
             if (audioBlob.size < 1000) {
                 this.showToast("The recording was too short. Please try again and speak clearly.", "warning");
@@ -229,51 +318,31 @@ class VoiceAssistant {
                 return;
             }
 
-            const reader = new FileReader();
-            reader.readAsDataURL(audioBlob);
+            this.statusText.textContent = 'Sending to AI...';
+            const formData = new FormData();
+            const extension = this.recordingMimeType.includes('mp4') ? 'mp4' : 'webm';
+            formData.append('audio', audioBlob, `recording.${extension}`);
+            const response = await fetch('/process-audio', {
+                method: 'POST',
+                body: formData
+            });
 
-            reader.onloadend = async () => {
-                try {
-                    const base64Audio = reader.result;
-                    this.statusText.textContent = 'Sending to AI...';
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || !data.success) {
+                throw new Error(data.error || `Server error: ${response.status}`);
+            }
 
-                    const response = await fetch('/process-audio', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json'
-                        },
-                        body: JSON.stringify({ audio: base64Audio })
-                    });
+            this.statusText.textContent = 'Getting AI response...';
+            this.transcriptText.textContent = data.transcribed_text;
+            this.responseText.innerHTML = marked.parse(data.response_text);
+            this.transcriptContainer.classList.remove('hidden');
+            this.statusText.textContent = 'Preparing to speak...';
 
-                    this.statusText.textContent = 'Getting AI response...';
-
-                    if (!response.ok) {
-                        const errorText = await response.text();
-                        throw new Error(`Server error: ${response.status} ${errorText}`);
-                    }
-
-                    const data = await response.json();
-                    
-                    if (data.success) {
-                        console.log("Usage:", data?.usage)
-                        this.transcriptText.textContent = data.transcribed_text;
-                        this.responseText.innerHTML = marked.parse(data.response_text);
-                        this.transcriptContainer.classList.remove('hidden');
-                        this.statusText.textContent = 'Preparing to speak...';
-                        this.lastAudioData = data.audio;
-                        this.repeatButton.disabled = false;
-                        this.playAudioResponse(data.audio, false);
-                        this.enablePlaybackControls();
-                    } else {
-                        throw new Error(data.error || 'Unknown error processing audio');
-                    }
-                } catch (error) {
-                    console.error('Error processing audio:', error);
-                    this.showToast(`Error: ${error.message}`, 'error');
-                    this.statusText.textContent = 'Error processing your speech. Please try again.';
-                    this.resetUI();
-                }
-            };
+            const audioBlobResponse = await fetch(data.audio).then(result => result.blob());
+            this.lastAudioUrl = URL.createObjectURL(audioBlobResponse);
+            this.repeatButton.disabled = false;
+            this.playAudioResponse(this.lastAudioUrl, false);
+            this.enablePlaybackControls();
         } catch (error) {
             console.error('Error processing audio:', error);
             this.showToast(`Error: ${error.message}`, 'error');
@@ -284,15 +353,19 @@ class VoiceAssistant {
 
     playAudioResponse(audioData, isReplay = false) {
         try {
+            this.cancelPlaybackFade();
             if (this.audioPlayer) {
                 this.audioPlayer.pause();
                 this.audioPlayer.currentTime = 0;
             }
 
+            // The request has produced its response; audio playback is not processing.
+            this.isProcessing = false;
             this.isPaused = false;
             this.pauseIcon.classList.remove('hidden');
             this.playIcon.classList.add('hidden');
             this.pausePlayButton.classList.remove('paused');
+            this.pausePlayButton.setAttribute('aria-label', 'Pause response');
             this.assistantCircle.classList.remove('processing');
             this.assistantCircle.classList.add('speaking');
             this.loadingIcon.classList.add('hidden');
@@ -307,6 +380,44 @@ class VoiceAssistant {
 
             this.audioPlayer = new Audio(audioData);
 
+            this.audioProgress.value = 0;
+            this.audioProgress.max = 0;
+            this.audioProgress.disabled = true;
+            this.currentTimeText.textContent = '0:00';
+            this.durationText.textContent = '0:00';
+
+            this.audioPlayer.addEventListener('loadedmetadata', () => {
+                this.audioProgress.max = this.audioPlayer.duration;
+                this.audioProgress.disabled = !Number.isFinite(this.audioPlayer.duration);
+                this.durationText.textContent = this.formatTime(this.audioPlayer.duration);
+                this.enablePlaybackControls();
+                this.updatePlaybackProgress();
+                this.schedulePlaybackFade(this.audioPlayer);
+            });
+
+            this.audioPlayer.addEventListener('durationchange', () => {
+                if (Number.isFinite(this.audioPlayer.duration)) {
+                    this.audioProgress.max = this.audioPlayer.duration;
+                    this.audioProgress.disabled = false;
+                    this.durationText.textContent = this.formatTime(this.audioPlayer.duration);
+                    this.enablePlaybackControls();
+                    this.schedulePlaybackFade(this.audioPlayer);
+                }
+            });
+
+            this.audioPlayer.addEventListener('seeking', () => {
+                this.schedulePlaybackFade(this.audioPlayer);
+            });
+            this.audioPlayer.addEventListener('seeked', () => {
+                this.schedulePlaybackFade(this.audioPlayer);
+            });
+            this.audioPlayer.addEventListener('playing', () => {
+                this.schedulePlaybackFade(this.audioPlayer);
+            });
+            this.audioPlayer.addEventListener('pause', () => {
+                this.cancelPlaybackFade();
+            });
+
             this.audioPlayer.addEventListener('error', (e) => {
                 console.error('Audio playback error:', e);
                 this.showToast('Error playing audio response. Please try again.', 'error');
@@ -314,35 +425,42 @@ class VoiceAssistant {
             });
 
             this.audioPlayer.addEventListener('timeupdate', () => {
-                if (!this.isPaused && this.audioPlayer.duration) {
-                    const currentTime = this.formatTime(this.audioPlayer.currentTime);
-                    const duration = this.formatTime(this.audioPlayer.duration);
-                    this.statusText.textContent = `${isReplay ? 'Replaying' : 'Speaking'}... (${currentTime}/${duration})`;
-                }
+                this.updatePlaybackProgress();
             });
 
             this.enablePlaybackControls();
             const playPromise = this.audioPlayer.play();
+            this.schedulePlaybackFade(this.audioPlayer);
 
             if (playPromise !== undefined) {
                 playPromise.catch(error => {
                     console.error('Error playing audio:', error);
+                    this.isPaused = true;
+                    this.pauseIcon.classList.add('hidden');
+                    this.playIcon.classList.remove('hidden');
+                    this.pausePlayButton.classList.add('paused');
+                    this.pausePlayButton.setAttribute('aria-label', 'Resume response');
+                    this.statusText.textContent = 'Playback paused. Press resume to listen.';
                     this.showToast('Error playing audio. Auto-play might be blocked by your browser.', 'warning');
                 });
             }
 
             this.audioPlayer.onended = () => {
+                this.cancelPlaybackFade();
                 if (isReplay) {
                     this.isReplaying = false;
+                    this.isProcessing = false;
                     this.repeatButton.classList.remove('playing');
                     this.repeatButton.disabled = false;
-                    this.statusText.textContent = 'Click to speak';
+                    this.statusText.textContent = 'Tap the microphone to begin';
                     this.assistantCircle.classList.remove('speaking');
                     this.waveIcon.classList.add('hidden');
                     this.micIcon.classList.remove('hidden');
                     this.disablePlaybackControls();
+                    this.audioProgress.value = this.audioProgress.max;
+                    this.pausePlayButton.setAttribute('aria-label', 'Pause response');
                 } else {
-                    this.showToast('Response complete. Click microphone to speak again.', 'success');
+                    this.showToast('Response complete. Tap the microphone to speak again.', 'success');
                     this.resetUI();
                 }
                 this.audioPlayer = null;
@@ -354,28 +472,60 @@ class VoiceAssistant {
         }
     }
 
+    updatePlaybackProgress() {
+        if (!this.audioPlayer) return;
+        const currentTime = this.audioPlayer.currentTime;
+        const duration = this.audioPlayer.duration;
+        this.audioProgress.value = Number.isFinite(currentTime) ? currentTime : 0;
+        this.currentTimeText.textContent = this.formatTime(currentTime);
+        if (Number.isFinite(duration)) {
+            this.durationText.textContent = this.formatTime(duration);
+            this.audioProgress.setAttribute('aria-valuetext', `${this.formatTime(currentTime)} of ${this.formatTime(duration)}`);
+        }
+    }
+
     enablePlaybackControls() {
+        const canSeek = this.audioPlayer && Number.isFinite(this.audioPlayer.duration);
         this.pausePlayButton.disabled = false;
-        this.skipBackwardButton.disabled = false;
-        this.skipForwardButton.disabled = false;
+        this.skipBackwardButton.disabled = !canSeek;
+        this.skipForwardButton.disabled = !canSeek;
     }
 
     disablePlaybackControls() {
         this.pausePlayButton.disabled = true;
         this.skipBackwardButton.disabled = true;
         this.skipForwardButton.disabled = true;
+        this.audioProgress.disabled = true;
     }
 
     resetUI() {
+        clearTimeout(this.recordingTimeout);
+        this.recordingTimeout = null;
+        this.isRecording = false;
+        this.stream?.getTracks().forEach(track => track.stop());
+        this.stream = null;
+        this.mediaRecorder = null;
         this.assistantCircle.classList.remove('listening', 'processing', 'speaking');
+        this.assistantCircle.setAttribute('aria-label', 'Start speaking');
         this.waveIcon.classList.add('hidden');
         this.loadingIcon.classList.add('hidden');
         this.micIcon.classList.remove('hidden');
-        this.statusText.textContent = 'Click to speak';
+        this.statusText.textContent = 'Tap the microphone to begin';
         this.isProcessing = false;
         this.isPaused = false;
-        if (this.lastAudioData) this.repeatButton.disabled = false;
+        this.isReplaying = false;
+        this.repeatButton.classList.remove('playing');
+        this.pausePlayButton.classList.remove('paused');
+        this.pausePlayButton.setAttribute('aria-label', 'Pause response');
+        if (this.lastAudioUrl) this.repeatButton.disabled = false;
         this.disablePlaybackControls();
+    }
+
+    releaseLastAudio() {
+        if (!this.lastAudioUrl) return;
+        URL.revokeObjectURL(this.lastAudioUrl);
+        this.lastAudioUrl = null;
+        this.repeatButton.disabled = true;
     }
 }
 

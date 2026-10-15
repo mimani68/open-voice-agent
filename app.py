@@ -1,181 +1,99 @@
+"""Flask application setup and HTTP endpoints for the voice assistant."""
+
 import os
-from flask import Flask, render_template, request, jsonify, session
-import base64
-import tempfile
-import re
-import traceback
-from openai import OpenAI
+
 from dotenv import load_dotenv
+from flask import Flask, jsonify, render_template, request, session
+from openai import OpenAI
+from werkzeug.exceptions import RequestEntityTooLarge
+
+from voice_service import VoiceAssistantService, VoiceProcessingError
+
 
 load_dotenv()
 
-app = Flask(__name__)
-app.secret_key = os.environ.get("FLASK_SECRET_KEY", os.urandom(24))
 
-# AI provider
-openai_api_key = os.environ.get("OPENAI_API_KEY", "your-openai-api-key")
-client = OpenAI(api_key=openai_api_key)
+def create_app(config=None, client=None):
+    """Build the web app, allowing configuration and the API client to be injected."""
+    app = Flask(__name__)
+    app.config.from_mapping(
+        SECRET_KEY=os.environ.get("FLASK_SECRET_KEY") or os.urandom(32),
+        OPENAI_API_KEY=os.environ.get("OPENAI_API_KEY", "your-openai-api-key"),
+        OPENAI_BASE_URL=os.environ.get("OPENAI_BASE_URL"),
+        OPENAI_STT_MODEL=os.environ.get("OPENAI_STT_MODEL", "whisper-1"),
+        OPENAI_LLM_MODEL=os.environ.get("OPENAI_LLM_MODEL", "gpt-4.1-nano"),
+        OPENAI_TTS_MODEL=os.environ.get("OPENAI_TTS_MODEL", "tts-1"),
+        OPENAI_TTS_VOICE=os.environ.get("OPENAI_TTS_VOICE", "onyx"),
+        OPENAI_TTS_FORMAT=os.environ.get("OPENAI_TTS_FORMAT", "mp3"),
+        MAX_CONTENT_LENGTH=8 * 1024 * 1024,
+    )
+    if config:
+        app.config.update(config)
 
-# Speech to text configurations
-stt_model = os.environ.get("OPENAI_STT_MODEL", "whisper-1")
+    if client is None:
+        client_options = {"api_key": app.config["OPENAI_API_KEY"]}
+        if app.config["OPENAI_BASE_URL"]:
+            client_options["base_url"] = app.config["OPENAI_BASE_URL"]
+        client = OpenAI(**client_options)
+    assistant = VoiceAssistantService(
+        client=client,
+        stt_model=app.config["OPENAI_STT_MODEL"],
+        llm_model=app.config["OPENAI_LLM_MODEL"],
+        tts_model=app.config["OPENAI_TTS_MODEL"],
+        tts_voice=app.config["OPENAI_TTS_VOICE"],
+        tts_format=app.config["OPENAI_TTS_FORMAT"],
+    )
+    app.extensions["voice_assistant"] = assistant
 
-# TTS configuration
-tts_model = os.environ.get("OPENAI_TTS_MODEL", "tts-1")  # or "tts-1-hd" for higher quality
-tts_voice = os.environ.get("OPENAI_TTS_VOICE", "alloy")  # alloy, echo, fable, onyx, nova, shimmer
-tts_format = os.environ.get("OPENAI_TTS_FORMAT", "mp3")  # mp3, opus, aac, flac
+    @app.get("/")
+    def index():
+        return render_template("index.html")
 
-# LLM Configurations
-llm_model=os.environ.get("OPENAI_LLM_MODEL", "gpt-4.1-nano")
+    @app.errorhandler(RequestEntityTooLarge)
+    def request_too_large(_error):
+        return (
+            jsonify(
+                {
+                    "success": False,
+                    "error": "Recording is too large. Please try a shorter recording.",
+                }
+            ),
+            413,
+        )
 
-def strip_markdown(text):
-    text = re.sub(r'```[\s\S]*?```', 'Code block removed for speech.', text)
-    text = re.sub(r'`([^`]+)`', r'\1', text)
-    text = re.sub(r'#{1,6}\s+(.*)', r'\1', text)
-    text = re.sub(r'\*\*([^*]+)\*\*', r'\1', text)
-    text = re.sub(r'\*([^*]+)\*', r'\1', text)
-    text = re.sub(r'__([^_]+)__', r'\1', text)
-    text = re.sub(r'_([^_]+)_', r'\1', text)
-    text = re.sub(r'$$([^$$]+)$$$$[^$$]+$$', r'\1', text)
-    text = re.sub(r'!$$([^$$]*)$$$$[^$$]+$$', r'Image: \1', text)
-    text = re.sub(r'---|\*\*\*|___', ' ', text)
-    text = re.sub(r'^\s*[-*+]\s+', 'Bullet point: ', text, flags=re.MULTILINE)
-    text = re.sub(r'^\s*\d+\.\s+', 'Point: ', text, flags=re.MULTILINE)
-    return text
-
-@app.route('/')
-def index():
-    return render_template('index.html')
-
-@app.route('/process-audio', methods=['POST'])
-def process_audio():
-    temp_audio_path = None
-    
-    try:
-        if not request.json or 'audio' not in request.json:
-            return jsonify({
-                'success': False,
-                'error': 'Missing audio data in request'
-            }), 400
-            
-        audio_data = request.json.get('audio')
-        
-        if not audio_data.startswith('data:'):
-            return jsonify({
-                'success': False,
-                'error': 'Invalid audio data format'
-            }), 400
-            
-        try:
-            audio_binary = base64.b64decode(audio_data.split(',')[1])
-        except Exception as e:
-            return jsonify({
-                'success': False,
-                'error': 'Could not decode audio data'
-            }), 400
-            
-        with tempfile.NamedTemporaryFile(delete=False, suffix='.webm') as temp_audio:
-            temp_audio.write(audio_binary)
-            temp_audio_path = temp_audio.name
-        
-        try:
-            with open(temp_audio_path, "rb") as audio_file:
-                transcript = client.audio.transcriptions.create(
-                    model=stt_model,
-                    file=audio_file
-                )
-        except Exception as e:
-            print(f"Transcription error: {str(e)}")
-            return jsonify({
-                'success': False,
-                'error': f'Transcription failed: {str(e)}'
-            }), 500
-        
-        transcribed_text = transcript.text
-        
-        if not transcribed_text or transcribed_text.strip() == "":
-            return jsonify({
-                'success': False,
-                'error': 'No speech detected. Please try again and speak clearly.'
-            }), 400
-        
-        try:
-            conversation_history = session.get('conversation_history', [])
-            
-            messages = [{
-                "role": "system", 
-                "content": "You are a helpful, natural, and warm voice assistant designed to answer questions and chat like a trusted friend. Your responses should sound like genuine human conversation - fluent, natural, and engaging. Occasionally show appropriate hesitation or thoughtfulness when processing complex topics, but maintain confidence and helpfulness. Use US English idioms and casual expressions naturally. Keep responses conversational, concise, and focused while moving the dialogue forward smoothly. Responses must be contain informal and general daily chatting. Speech level must be Advanced English C1"
-            }]
-            messages.extend(conversation_history)
-            messages.append({"role": "user", "content": transcribed_text})
-
-            response = client.chat.completions.create(
-                model=llm_model,
-                messages=messages
+    @app.post("/process-audio")
+    def process_audio():
+        audio_file = request.files.get("audio")
+        if audio_file is None or not audio_file.filename:
+            return (
+                jsonify({"success": False, "error": "Missing audio data in request"}),
+                400,
             )
-        except Exception as e:
-            print(f"OpenAI API error: {str(e)}")
-            return jsonify({
-                'success': False,
-                'error': f'AI processing failed: {str(e)}'
-            }), 500
-        
-        ai_response = response.choices[0].message.content
-        
-        conversation_history.extend([
-            {"role": "user", "content": transcribed_text},
-            {"role": "assistant", "content": ai_response}
-        ])
-        
-        # FIX: update history length
-        session['conversation_history'] = conversation_history[-20:]
-        
-        speech_text = strip_markdown(ai_response)
-        
-        try:
-            # Use OpenAI's TTS API
-            tts_response = client.audio.speech.create(
-                model=tts_model,
-                voice=tts_voice,
-                input=speech_text,
-                response_format=tts_format
-            )
-            
-            # Get the audio content
-            audio_content = tts_response.content
-            
-        except Exception as e:
-            print(f"OpenAI TTS error: {str(e)}")
-            return jsonify({
-                'success': False,
-                'error': f'Text-to-speech failed: {str(e)}'
-            }), 500
-        
-        encoded_audio = base64.b64encode(audio_content).decode('utf-8')
-        
-        return jsonify({
-            'success': True,
-            'transcribed_text': transcribed_text,
-            'response_text': ai_response,
-            'usage': {
-                'llm': response.model_extra['estimated_cost'] if 'estimated_cost' in response.model_extra else {},
-                'transcript': transcript.model_extra['estimated_cost'] if 'estimated_cost' in transcript.model_extra else {},
-            },
-            'audio': f'data:audio/{tts_format};base64,{encoded_audio}'
-        })
-        
-    except Exception as e:
-        print(f"Unexpected error: {str(e)}")
-        print(traceback.format_exc())
-        return jsonify({
-            'success': False,
-            'error': f'An unexpected error occurred: {str(e)}'
-        }), 500
-    finally:
-        if temp_audio_path and os.path.exists(temp_audio_path):
-            try:
-                os.unlink(temp_audio_path)
-            except Exception as e:
-                print(f"Error removing temporary file: {str(e)}")
+        if not (audio_file.mimetype or "").startswith("audio/"):
+            return jsonify({"success": False, "error": "Invalid audio data format"}), 400
 
-if __name__ == '__main__':
-    app.run(debug=True)
+        try:
+            result, conversation_history = assistant.process(
+                audio_file, session.get("conversation_history", [])
+            )
+        except VoiceProcessingError as error:
+            if error.__cause__ is not None:
+                app.logger.error("Voice processing failed", exc_info=error)
+            else:
+                app.logger.warning("Voice processing failed: %s", error)
+            return jsonify({"success": False, "error": str(error)}), error.status_code
+        except Exception:
+            app.logger.exception("Unexpected voice processing error")
+            return jsonify({"success": False, "error": "An unexpected error occurred"}), 500
+
+        session["conversation_history"] = conversation_history
+        return jsonify({"success": True, **result})
+
+    return app
+
+
+app = create_app()
+
+
+if __name__ == "__main__":
+    app.run(debug=os.environ.get("FLASK_DEBUG", "0") == "1")
