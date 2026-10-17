@@ -38,8 +38,9 @@ class VoiceAssistant {
         this.audioPlayer = null;
         this.isReplaying = false;
         this.isPaused = false;
-        this.audioFadeTimer = null;
-        this.audioFadeFrame = null;
+        this.audioContext = null;
+        this.mediaSourceNode = null;
+        this.fadeGainNode = null;
 
         this.toastIcons = {
             error: `<svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"></path></svg>`,
@@ -178,48 +179,97 @@ class VoiceAssistant {
     }
 
     cancelPlaybackFade() {
-        clearTimeout(this.audioFadeTimer);
-        this.audioFadeTimer = null;
-        if (this.audioFadeFrame !== null) {
-            cancelAnimationFrame(this.audioFadeFrame);
-            this.audioFadeFrame = null;
+        if (!this.fadeGainNode || !this.audioContext) return;
+        const now = this.audioContext.currentTime;
+        const gain = this.fadeGainNode.gain;
+        gain.cancelScheduledValues(now);
+        gain.setValueAtTime(Math.max(0, Math.min(1, gain.value)), now);
+    }
+
+    ensureAudioContext() {
+        if (!this.audioContext) {
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            if (!Ctx) return null;
+            this.audioContext = new Ctx();
+        }
+        if (this.audioContext.state === 'suspended') {
+            this.audioContext.resume().catch(() => {});
+        }
+        return this.audioContext;
+    }
+
+    ensureAudioGraph(player) {
+        this.releaseAudioGraph();
+        if (!this.audioContext) return;
+        try {
+            this.mediaSourceNode = this.audioContext.createMediaElementSource(player);
+            this.fadeGainNode = this.audioContext.createGain();
+            this.mediaSourceNode.connect(this.fadeGainNode);
+            this.fadeGainNode.connect(this.audioContext.destination);
+        } catch (error) {
+            console.warn('Web Audio routing unavailable:', error);
+            if (this.fadeGainNode) {
+                try {
+                    this.fadeGainNode.disconnect();
+                } catch (disconnectError) {}
+                this.fadeGainNode = null;
+            }
+            if (this.mediaSourceNode) {
+                try {
+                    this.mediaSourceNode.connect(this.audioContext.destination);
+                } catch (connectError) {}
+            }
+        }
+    }
+
+    releaseAudioGraph() {
+        if (this.mediaSourceNode) {
+            try {
+                this.mediaSourceNode.disconnect();
+            } catch (error) {}
+            this.mediaSourceNode = null;
+        }
+        if (this.fadeGainNode) {
+            try {
+                this.fadeGainNode.disconnect();
+            } catch (error) {}
+            this.fadeGainNode = null;
         }
     }
 
     schedulePlaybackFade(player) {
-        this.cancelPlaybackFade();
         if (player !== this.audioPlayer || player.paused || !Number.isFinite(player.duration)) return;
-
-        const fadeDuration = 0.15;
-        const remaining = player.duration - player.currentTime;
-        player.volume = 1;
-
-        const fadeOut = () => {
-            const updateVolume = () => {
-                if (player !== this.audioPlayer || player.paused || player.ended) {
-                    this.audioFadeFrame = null;
-                    return;
+        const ctx = this.audioContext;
+        if (!ctx) return;
+        if (ctx.state !== 'running') {
+            ctx.resume().then(() => {
+                if (ctx.state === 'running' && this.audioPlayer === player && !player.paused) {
+                    this.schedulePlaybackFade(player);
                 }
-
-                const timeRemaining = player.duration - player.currentTime;
-                player.volume = Math.max(0, Math.min(1, timeRemaining / fadeDuration));
-                if (timeRemaining > 0) {
-                    this.audioFadeFrame = requestAnimationFrame(updateVolume);
-                } else {
-                    this.audioFadeFrame = null;
-                }
-            };
-            updateVolume();
-        };
-
-        if (remaining <= fadeDuration) {
-            fadeOut();
-        } else {
-            this.audioFadeTimer = setTimeout(
-                fadeOut,
-                (remaining - fadeDuration) * 1000
-            );
+            }).catch(() => {});
+            return;
         }
+
+        const gain = this.fadeGainNode?.gain;
+        if (!gain) return;
+
+        const fadeDuration = 0.25;
+        const now = ctx.currentTime;
+        const remaining = Math.max(0, player.duration - player.currentTime);
+        const clampedGain = Math.max(0, Math.min(1, gain.value));
+
+        gain.cancelScheduledValues(now);
+        gain.setValueAtTime(clampedGain, now);
+        if (remaining <= fadeDuration) {
+            gain.linearRampToValueAtTime(0, now + remaining);
+            return;
+        }
+
+        const upRampEnd = now + 0.01;
+        const fadeStartTime = Math.max(upRampEnd, now + remaining - fadeDuration);
+        gain.linearRampToValueAtTime(1, upRampEnd);
+        gain.setValueAtTime(1, fadeStartTime);
+        gain.linearRampToValueAtTime(0, now + remaining);
     }
 
     handleRepeatClick() {
@@ -229,8 +279,9 @@ class VoiceAssistant {
 
     async startRecording() {
         try {
-            this.cancelPlaybackFade();
+            this.ensureAudioContext();
             if (this.audioPlayer) this.audioPlayer.pause();
+            this.cancelPlaybackFade();
             this.audioPlayer = null;
             this.releaseLastAudio();
             this.isReplaying = false;
@@ -353,11 +404,12 @@ class VoiceAssistant {
 
     playAudioResponse(audioData, isReplay = false) {
         try {
-            this.cancelPlaybackFade();
+            this.ensureAudioContext();
             if (this.audioPlayer) {
                 this.audioPlayer.pause();
                 this.audioPlayer.currentTime = 0;
             }
+            this.cancelPlaybackFade();
 
             // The request has produced its response; audio playback is not processing.
             this.isProcessing = false;
@@ -379,6 +431,8 @@ class VoiceAssistant {
             }
 
             this.audioPlayer = new Audio(audioData);
+            const player = this.audioPlayer;
+            this.ensureAudioGraph(player);
 
             this.audioProgress.value = 0;
             this.audioProgress.max = 0;
@@ -386,51 +440,52 @@ class VoiceAssistant {
             this.currentTimeText.textContent = '0:00';
             this.durationText.textContent = '0:00';
 
-            this.audioPlayer.addEventListener('loadedmetadata', () => {
-                this.audioProgress.max = this.audioPlayer.duration;
-                this.audioProgress.disabled = !Number.isFinite(this.audioPlayer.duration);
-                this.durationText.textContent = this.formatTime(this.audioPlayer.duration);
+            player.addEventListener('loadedmetadata', () => {
+                this.audioProgress.max = player.duration;
+                this.audioProgress.disabled = !Number.isFinite(player.duration);
+                this.durationText.textContent = this.formatTime(player.duration);
                 this.enablePlaybackControls();
                 this.updatePlaybackProgress();
-                this.schedulePlaybackFade(this.audioPlayer);
+                this.schedulePlaybackFade(player);
             });
 
-            this.audioPlayer.addEventListener('durationchange', () => {
-                if (Number.isFinite(this.audioPlayer.duration)) {
-                    this.audioProgress.max = this.audioPlayer.duration;
+            player.addEventListener('durationchange', () => {
+                if (Number.isFinite(player.duration)) {
+                    this.audioProgress.max = player.duration;
                     this.audioProgress.disabled = false;
-                    this.durationText.textContent = this.formatTime(this.audioPlayer.duration);
+                    this.durationText.textContent = this.formatTime(player.duration);
                     this.enablePlaybackControls();
-                    this.schedulePlaybackFade(this.audioPlayer);
+                    this.schedulePlaybackFade(player);
                 }
             });
 
-            this.audioPlayer.addEventListener('seeking', () => {
-                this.schedulePlaybackFade(this.audioPlayer);
+            player.addEventListener('seeking', () => {
+                this.cancelPlaybackFade();
             });
-            this.audioPlayer.addEventListener('seeked', () => {
-                this.schedulePlaybackFade(this.audioPlayer);
+            player.addEventListener('seeked', () => {
+                this.schedulePlaybackFade(player);
             });
-            this.audioPlayer.addEventListener('playing', () => {
-                this.schedulePlaybackFade(this.audioPlayer);
+            player.addEventListener('playing', () => {
+                this.schedulePlaybackFade(player);
             });
-            this.audioPlayer.addEventListener('pause', () => {
+            player.addEventListener('pause', () => {
+                if (this.audioPlayer !== player) return;
                 this.cancelPlaybackFade();
             });
 
-            this.audioPlayer.addEventListener('error', (e) => {
+            player.addEventListener('error', (e) => {
                 console.error('Audio playback error:', e);
                 this.showToast('Error playing audio response. Please try again.', 'error');
                 this.resetUI();
             });
 
-            this.audioPlayer.addEventListener('timeupdate', () => {
+            player.addEventListener('timeupdate', () => {
                 this.updatePlaybackProgress();
             });
 
             this.enablePlaybackControls();
-            const playPromise = this.audioPlayer.play();
-            this.schedulePlaybackFade(this.audioPlayer);
+            const playPromise = player.play();
+            this.schedulePlaybackFade(player);
 
             if (playPromise !== undefined) {
                 playPromise.catch(error => {
@@ -445,8 +500,10 @@ class VoiceAssistant {
                 });
             }
 
-            this.audioPlayer.onended = () => {
+            player.onended = () => {
+                if (this.audioPlayer !== player) return;
                 this.cancelPlaybackFade();
+                this.releaseAudioGraph();
                 if (isReplay) {
                     this.isReplaying = false;
                     this.isProcessing = false;

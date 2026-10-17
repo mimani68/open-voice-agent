@@ -1,8 +1,11 @@
 """Application services for turning a voice recording into an assistant reply."""
 
 import base64
+import io
 import json
 import re
+import struct
+import wave
 
 
 SYSTEM_PROMPT = (
@@ -54,6 +57,73 @@ def strip_markdown(text):
     return re.sub(r"^\s*\d+\.\s+", "Point: ", text, flags=re.MULTILINE)
 
 
+def strip_trailing_noise(
+    audio_content,
+    silence_threshold=0.15,
+    burst_threshold=0.85,
+    scan_seconds=0.6,
+    min_burst_windows=3,
+):
+    """Silence a full-scale noise burst some speech backends append to clips."""
+    try:
+        with wave.open(io.BytesIO(audio_content), "rb") as reader:
+            channels = reader.getnchannels()
+            width = reader.getsampwidth()
+            rate = reader.getframerate()
+            frames = reader.readframes(reader.getnframes())
+
+        if width not in (1, 2, 4) or not rate or not frames:
+            return audio_content
+
+        format_char = {1: "B", 2: "h", 4: "i"}[width]
+        frame_size = width * channels
+        frame_count = len(frames) // frame_size
+        sample_count = frame_count * channels
+        samples = struct.unpack(
+            f"<{sample_count}{format_char}", frames[: sample_count * frame_size]
+        )
+
+        full_scale = 128.0 if width == 1 else float(2 ** (8 * width - 1))
+        window_frames = max(1, rate // 100)
+        scan_frames = min(frame_count, int(rate * scan_seconds))
+        start_frame = frame_count - scan_frames
+
+        peaks = []
+        for window_start in range(start_frame, frame_count, window_frames):
+            window_end = min(window_start + window_frames, frame_count)
+            window = samples[window_start * channels : window_end * channels]
+            peaks.append(max(abs(s - 128) if width == 1 else abs(s) for s in window) / full_scale)
+
+        onset = None
+        for index in range(1, len(peaks)):
+            burst = peaks[index:]
+            if (
+                peaks[index] > burst_threshold
+                and peaks[index - 1] < silence_threshold
+                and sum(1 for level in burst if level > 0.5) >= min_burst_windows
+                and sum(burst) / len(burst) > 0.6
+            ):
+                onset = index
+                break
+
+        if onset is None:
+            return audio_content
+
+        byte_offset = (start_frame + onset * window_frames) * frame_size
+        silence_byte = b"\x80" if width == 1 else b"\x00"
+        trimmed = frames[:byte_offset] + silence_byte * (len(frames) - byte_offset)
+
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as writer:
+            writer.setnchannels(channels)
+            writer.setsampwidth(width)
+            writer.setframerate(rate)
+            writer.writeframes(trimmed)
+        return buffer.getvalue()
+    except Exception:
+        return audio_content
+
+
 def estimated_cost(result):
     """Return provider cost metadata when the SDK includes it."""
     metadata = getattr(result, "model_extra", None)
@@ -78,13 +148,9 @@ def normalize_history(history):
         normalized.append({"role": expected_role, "content": message["content"]})
         expected_role = "assistant" if expected_role == "user" else "user"
 
-    # Incomplete turns are not useful context and may have come from a failed
-    # request whose transcript was never paired with an assistant response.
     if normalized and normalized[-1]["role"] != "assistant":
         normalized.pop()
 
-    # Keep recent complete turns small so they do not inflate the signed
-    # session cookie or the prompt sent to the chat model.
     pairs = list(zip(normalized[::2], normalized[1::2]))
     recent_pairs = []
     remaining_chars = HISTORY_CHAR_LIMIT
@@ -238,6 +304,8 @@ class VoiceAssistantService:
             raise VoiceProcessingError(
                 "Text-to-speech failed. Please try again later."
             ) from error
+
+        audio_content = strip_trailing_noise(audio_content)
 
         updated_history = normalize_history(
             history

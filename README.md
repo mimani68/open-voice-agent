@@ -1,22 +1,22 @@
 # AI Voice Agent
 
-A Flask application for voice conversations in the browser. It uses OpenAI speech-to-text to transcribe recordings, a chat model to generate replies, and OpenAI text-to-speech to create audio playback.
+A Flask application for voice conversations in the browser. It uses OpenAI speech-to-text to transcribe recordings, a chat model to generate replies, and OpenAI text-to-speech to create audio playback. Any OpenAI-compatible endpoint can be used by setting `OPENAI_BASE_URL`.
 
 ## Features
 
 - Browser-based voice recording, with transcription and conversational replies
 - Markdown response rendering, with Markdown removed for speech
 - Conversation context between requests
-- Audio playback controls for pausing, seeking, and replaying responses
+- Audio playback controls for pausing, seeking, and replaying responses, with a smooth fade-out at the end of each response
+- Trailing noise burst silencing for `wav` responses
 - Status and error notifications during recording and playback
 
-Recordings are sent as compressed WebM audio and limited to 8 MB per request. The assistant keeps up to four recent conversation turns, with a combined 1,800-character history limit, to keep prompts and session cookies small.
+Recordings are sent as compressed WebM audio, stop automatically after 80 seconds, and are limited to 8 MB per request. The assistant keeps up to four recent conversation turns, with a combined 1,800-character history limit, to keep prompts and session cookies small.
 
 ## Requirements
 
 - Python 3.9 or later
 - An OpenAI API key
-- Docker and Docker Compose for containerized deployment
 
 ## Run locally
 
@@ -35,12 +35,14 @@ Recordings are sent as compressed WebM audio and limited to 8 MB per request. Th
 
 The app listens on `http://127.0.0.1:5000` by default. Open it in a browser, allow microphone access, and select the microphone button to start a turn.
 
-## Run with Docker Compose
+For production-style serving, run `gunicorn app:app` after installing the dependencies.
 
-Set the required values in `.env`, then run:
+## Tests
+
+Install `pytest`, then run the test suite:
 
 ```bash
-docker-compose up --build
+pytest -q
 ```
 
 ## Configuration
@@ -53,7 +55,7 @@ docker-compose up --build
 | `OPENAI_LLM_MODEL` | `gpt-4.1-nano` | Chat model |
 | `OPENAI_TTS_MODEL` | `tts-1` | Text-to-speech model |
 | `OPENAI_TTS_VOICE` | `onyx` | Voice used for speech generation |
-| `OPENAI_TTS_FORMAT` | `mp3` | Generated audio format |
+| `OPENAI_TTS_FORMAT` | `wav` | Generated audio format; `wav` clips get a trailing noise burst trimmed |
 | `FLASK_SECRET_KEY` | Random per process | Flask session signing key; set a stable value for deployments |
 | `FLASK_DEBUG` | `0` | Set to `1` to enable Flask debug mode when running `app.py` directly |
 

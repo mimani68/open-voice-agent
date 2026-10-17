@@ -9,9 +9,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 
 from voice_service import VoiceAssistantService, VoiceProcessingError
 
-
 load_dotenv()
-
 
 def create_app(config=None, client=None):
     """Build the web app, allowing configuration and the API client to be injected."""
@@ -20,11 +18,11 @@ def create_app(config=None, client=None):
         SECRET_KEY=os.environ.get("FLASK_SECRET_KEY") or os.urandom(32),
         OPENAI_API_KEY=os.environ.get("OPENAI_API_KEY", "your-openai-api-key"),
         OPENAI_BASE_URL=os.environ.get("OPENAI_BASE_URL"),
-        OPENAI_STT_MODEL=os.environ.get("OPENAI_STT_MODEL", "whisper-1"),
-        OPENAI_LLM_MODEL=os.environ.get("OPENAI_LLM_MODEL", "gpt-4.1-nano"),
-        OPENAI_TTS_MODEL=os.environ.get("OPENAI_TTS_MODEL", "tts-1"),
+        OPENAI_STT_MODEL=os.environ.get("OPENAI_STT_MODEL", "groq.whisper-large-v3"),
+        OPENAI_LLM_MODEL=os.environ.get("OPENAI_LLM_MODEL", "gpt-6-luna"),
+        OPENAI_TTS_MODEL=os.environ.get("OPENAI_TTS_MODEL", "gemini-3.8-flash-lite-tts"),
         OPENAI_TTS_VOICE=os.environ.get("OPENAI_TTS_VOICE", "onyx"),
-        OPENAI_TTS_FORMAT=os.environ.get("OPENAI_TTS_FORMAT", "mp3"),
+        OPENAI_TTS_FORMAT=os.environ.get("OPENAI_TTS_FORMAT", "wav"),
         MAX_CONTENT_LENGTH=8 * 1024 * 1024,
     )
     if config:
@@ -93,7 +91,6 @@ def create_app(config=None, client=None):
 
 
 app = create_app()
-
 
 if __name__ == "__main__":
     app.run(debug=os.environ.get("FLASK_DEBUG", "0") == "1")
