@@ -2,7 +2,7 @@ import io
 import struct
 import wave
 
-from voice_service import strip_trailing_noise
+from voice_service import strip_markdown, strip_trailing_noise
 
 RATE = 24000
 
@@ -97,3 +97,17 @@ def test_short_clip_burst_trimmed():
 def test_invalid_audio_returned_unchanged():
     blob = b"this is not a wav file at all"
     assert strip_trailing_noise(blob) == blob
+
+
+def test_strip_markdown_removes_inline_formatting():
+    assert strip_markdown("**bold** and *italic* and `code`") == "bold and italic and code"
+
+
+def test_strip_markdown_preserves_plain_text():
+    assert strip_markdown("Just a normal sentence.") == "Just a normal sentence."
+
+
+def test_strip_markdown_handles_links_and_lists():
+    assert strip_markdown("See [docs](https://example.com)") == "See docs"
+    assert strip_markdown("- first item") == "Bullet point: first item"
+    assert strip_markdown("1. go") == "Point: go"

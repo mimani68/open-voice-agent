@@ -1,10 +1,11 @@
 """Application services for turning a voice recording into an assistant reply."""
 
+import array
 import base64
 import io
 import json
 import re
-import struct
+import sys
 import wave
 
 
@@ -41,20 +42,37 @@ class VoiceProcessingError(Exception):
         self.status_code = status_code
 
 
+MARKDOWN_PATTERNS = (
+    (re.compile(r"```[\s\S]*?```"), "Code block removed for speech."),
+    (re.compile(r"`([^`]+)`"), r"\1"),
+    (re.compile(r"^#{1,6}\s+", re.MULTILINE), ""),
+    (re.compile(r"\*\*([^*]+)\*\*"), r"\1"),
+    (re.compile(r"\*([^*]+)\*"), r"\1"),
+    (re.compile(r"__([^_]+)__"), r"\1"),
+    (re.compile(r"_([^_]+)_"), r"\1"),
+    (re.compile(r"!\[([^\]]*)\]\([^)]*\)"), r"Image: \1"),
+    (re.compile(r"\[([^\]]+)\]\([^)]*\)"), r"\1"),
+    (re.compile(r"(?:---|\*\*\*|___)"), " "),
+    (re.compile(r"^\s*[-*+]\s+", re.MULTILINE), "Bullet point: "),
+    (re.compile(r"^\s*\d+\.\s+", re.MULTILINE), "Point: "),
+)
+
+
 def strip_markdown(text):
     """Remove common Markdown syntax so the spoken answer sounds natural."""
-    text = re.sub(r"```[\s\S]*?```", "Code block removed for speech.", text)
-    text = re.sub(r"`([^`]+)`", r"\1", text)
-    text = re.sub(r"^#{1,6}\s+", "", text, flags=re.MULTILINE)
-    text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
-    text = re.sub(r"\*([^*]+)\*", r"\1", text)
-    text = re.sub(r"__([^_]+)__", r"\1", text)
-    text = re.sub(r"_([^_]+)_", r"\1", text)
-    text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"Image: \1", text)
-    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"(?:---|\*\*\*|___)", " ", text)
-    text = re.sub(r"^\s*[-*+]\s+", "Bullet point: ", text, flags=re.MULTILINE)
-    return re.sub(r"^\s*\d+\.\s+", "Point: ", text, flags=re.MULTILINE)
+    for pattern, replacement in MARKDOWN_PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def _wave_peaks(samples, channels, window_frames, full_scale, center=0):
+    """Return per-window peak levels (0.0 to 1.0) across interleaved samples."""
+    peaks = []
+    sample_count = len(samples)
+    for start in range(0, sample_count, window_frames * channels):
+        window = samples[start : start + window_frames * channels]
+        peaks.append(max(abs(s - center) for s in window) / full_scale)
+    return peaks
 
 
 def strip_trailing_noise(
@@ -70,48 +88,58 @@ def strip_trailing_noise(
             channels = reader.getnchannels()
             width = reader.getsampwidth()
             rate = reader.getframerate()
-            frames = reader.readframes(reader.getnframes())
+            frame_count = reader.getnframes()
 
-        if width not in (1, 2, 4) or not rate or not frames:
-            return audio_content
+            if width not in (1, 2, 4) or not rate or not frame_count:
+                return audio_content
 
-        format_char = {1: "B", 2: "h", 4: "i"}[width]
-        frame_size = width * channels
-        frame_count = len(frames) // frame_size
-        sample_count = frame_count * channels
-        samples = struct.unpack(
-            f"<{sample_count}{format_char}", frames[: sample_count * frame_size]
-        )
+            type_code = {1: "B", 2: "h", 4: "i"}[width]
+            if array.array(type_code).itemsize != width:
+                return audio_content
 
-        full_scale = 128.0 if width == 1 else float(2 ** (8 * width - 1))
-        window_frames = max(1, rate // 100)
-        scan_frames = min(frame_count, int(rate * scan_seconds))
-        start_frame = frame_count - scan_frames
+            frame_size = width * channels
+            window_frames = max(1, rate // 100)
+            scan_frames = min(frame_count, int(rate * scan_seconds))
 
-        peaks = []
-        for window_start in range(start_frame, frame_count, window_frames):
-            window_end = min(window_start + window_frames, frame_count)
-            window = samples[window_start * channels : window_end * channels]
-            peaks.append(max(abs(s - 128) if width == 1 else abs(s) for s in window) / full_scale)
+            # Analyze only the trailing seconds; reading and decoding the whole
+            # clip is deferred until a burst is actually found.
+            reader.setpos(frame_count - scan_frames)
+            tail = reader.readframes(scan_frames)
+            if not tail:
+                return audio_content
 
-        onset = None
-        for index in range(1, len(peaks)):
-            burst = peaks[index:]
-            if (
-                peaks[index] > burst_threshold
-                and peaks[index - 1] < silence_threshold
-                and sum(1 for level in burst if level > 0.5) >= min_burst_windows
-                and sum(burst) / len(burst) > 0.6
-            ):
-                onset = index
-                break
+            usable = len(tail) // frame_size * frame_size
+            samples = array.array(type_code)
+            samples.frombytes(tail[:usable])
+            if sys.byteorder == "big":
+                samples.byteswap()
+            full_scale = 128.0 if width == 1 else float(2 ** (8 * width - 1))
+            peaks = _wave_peaks(
+                samples, channels, window_frames, full_scale, 128 if width == 1 else 0
+            )
 
-        if onset is None:
-            return audio_content
+            onset = None
+            for index in range(1, len(peaks)):
+                burst = peaks[index:]
+                if (
+                    peaks[index] > burst_threshold
+                    and peaks[index - 1] < silence_threshold
+                    and sum(1 for level in burst if level > 0.5) >= min_burst_windows
+                    and sum(burst) / len(burst) > 0.6
+                ):
+                    onset = index
+                    break
 
-        byte_offset = (start_frame + onset * window_frames) * frame_size
-        silence_byte = b"\x80" if width == 1 else b"\x00"
-        trimmed = frames[:byte_offset] + silence_byte * (len(frames) - byte_offset)
+            if onset is None:
+                return audio_content
+
+            reader.rewind()
+            frames = reader.readframes(frame_count)
+            byte_offset = (
+                frame_count - scan_frames + onset * window_frames
+            ) * frame_size
+            silence_byte = b"\x80" if width == 1 else b"\x00"
+            trimmed = frames[:byte_offset] + silence_byte * (len(frames) - byte_offset)
 
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as writer:

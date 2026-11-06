@@ -4,7 +4,7 @@ import os
 
 from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, request, session
-from openai import OpenAI
+from openai import OpenAI, OpenAIError
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from voice_service import VoiceAssistantService, VoiceProcessingError
@@ -16,7 +16,8 @@ def create_app(config=None, client=None):
     app = Flask(__name__)
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("FLASK_SECRET_KEY") or os.urandom(32),
-        OPENAI_API_KEY=os.environ.get("OPENAI_API_KEY", "your-openai-api-key"),
+        SESSION_COOKIE_SAMESITE="Lax",
+        OPENAI_API_KEY=os.environ.get("OPENAI_API_KEY") or "your-openai-api-key",
         OPENAI_BASE_URL=os.environ.get("OPENAI_BASE_URL"),
         OPENAI_STT_MODEL=os.environ.get("OPENAI_STT_MODEL", "groq.whisper-large-v3"),
         OPENAI_LLM_MODEL=os.environ.get("OPENAI_LLM_MODEL", "gpt-6-luna"),
@@ -32,7 +33,25 @@ def create_app(config=None, client=None):
         client_options = {"api_key": app.config["OPENAI_API_KEY"]}
         if app.config["OPENAI_BASE_URL"]:
             client_options["base_url"] = app.config["OPENAI_BASE_URL"]
-        client = OpenAI(**client_options)
+        try:
+            client = OpenAI(**client_options)
+        except OpenAIError as error:
+            raise RuntimeError(
+                "Could not initialize the API client. Check the "
+                "OPENAI_API_KEY and OPENAI_BASE_URL settings and any proxy "
+                f"environment variables: {error}"
+            ) from error
+        except ValueError as error:
+            raise RuntimeError(
+                "Could not initialize the API client. Check the "
+                "OPENAI_BASE_URL setting and any proxy environment "
+                f"variables: {error}"
+            ) from error
+        if not os.environ.get("OPENAI_API_KEY"):
+            app.logger.warning(
+                "OPENAI_API_KEY is not set; transcription, chat, and speech "
+                "requests will fail until it is configured."
+            )
     assistant = VoiceAssistantService(
         client=client,
         stt_model=app.config["OPENAI_STT_MODEL"],

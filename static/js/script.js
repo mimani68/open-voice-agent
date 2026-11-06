@@ -19,13 +19,6 @@ class VoiceAssistant {
         this.pauseIcon = document.getElementById('pauseIcon');
         this.playIcon = document.getElementById('playIcon');
         this.toastContainer = document.getElementById('toastContainer');
-        
-        marked.setOptions({
-            breaks: true,
-            gfm: true,
-            headerIds: false,
-            sanitize: true
-        });
 
         this.mediaRecorder = null;
         this.audioChunks = [];
@@ -385,7 +378,7 @@ class VoiceAssistant {
 
             this.statusText.textContent = 'Getting AI response...';
             this.transcriptText.textContent = data.transcribed_text;
-            this.responseText.innerHTML = marked.parse(data.response_text);
+            this.responseText.textContent = data.response_text;
             this.transcriptContainer.classList.remove('hidden');
             this.statusText.textContent = 'Preparing to speak...';
 

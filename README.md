@@ -5,7 +5,7 @@ A Flask application for voice conversations in the browser. It uses OpenAI speec
 ## Features
 
 - Browser-based voice recording, with transcription and conversational replies
-- Markdown response rendering, with Markdown removed for speech
+- Replies displayed as plain text, with Markdown removed before speech synthesis
 - Conversation context between requests
 - Audio playback controls for pausing, seeking, and replaying responses, with a smooth fade-out at the end of each response
 - Trailing noise burst silencing for `wav` responses
@@ -51,9 +51,9 @@ pytest -q
 | --- | --- | --- |
 | `OPENAI_API_KEY` | — | API key used for transcription, chat, and speech generation |
 | `OPENAI_BASE_URL` | SDK default | Optional OpenAI-compatible API endpoint |
-| `OPENAI_STT_MODEL` | `whisper-1` | Speech-to-text model |
-| `OPENAI_LLM_MODEL` | `gpt-4.1-nano` | Chat model |
-| `OPENAI_TTS_MODEL` | `tts-1` | Text-to-speech model |
+| `OPENAI_STT_MODEL` | `groq.whisper-large-v3` | Speech-to-text model |
+| `OPENAI_LLM_MODEL` | `gpt-6-luna` | Chat model |
+| `OPENAI_TTS_MODEL` | `gemini-3.8-flash-lite-tts` | Text-to-speech model |
 | `OPENAI_TTS_VOICE` | `onyx` | Voice used for speech generation |
 | `OPENAI_TTS_FORMAT` | `wav` | Generated audio format; `wav` clips get a trailing noise burst trimmed |
 | `FLASK_SECRET_KEY` | Random per process | Flask session signing key; set a stable value for deployments |
