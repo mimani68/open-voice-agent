@@ -9,7 +9,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 
 from voice_service import VoiceAssistantService, VoiceProcessingError
 
-load_dotenv()
+load_dotenv(override=True)
 
 def create_app(config=None, client=None):
     """Build the web app, allowing configuration and the API client to be injected."""
