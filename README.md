@@ -1,6 +1,6 @@
 # AI Voice Agent
 
-A Flask application for voice conversations in the browser. It uses OpenAI speech-to-text to transcribe recordings, a chat model to generate replies, and OpenAI text-to-speech to create audio playback. Any OpenAI-compatible endpoint can be used by setting `OPENAI_BASE_URL`.
+A single-file Flask application for voice conversations in the browser. Everything, including the HTML template, CSS, JavaScript, and favicon, lives in `single_app.py`. It uses OpenAI speech-to-text to transcribe recordings, a chat model to generate replies, and OpenAI text-to-speech to create audio playback. Any OpenAI-compatible endpoint can be used by setting `OPENAI_BASE_URL`.
 
 ## Features
 
@@ -30,12 +30,12 @@ Recordings are sent as compressed WebM audio, stop automatically after 80 second
 3. Start the server:
 
    ```bash
-   python app.py
+   python single_app.py
    ```
 
 The app listens on `http://127.0.0.1:5000` by default. Open it in a browser, allow microphone access, and select the microphone button to start a turn.
 
-For production-style serving, run `gunicorn app:app` after installing the dependencies.
+For production-style serving, run `gunicorn single_app:app` after installing the dependencies.
 
 ## Tests
 

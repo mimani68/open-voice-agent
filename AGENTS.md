@@ -6,7 +6,7 @@ This repository implements a Flask-based browser voice assistant. Python code co
 
 ## Working Rules
 
-- Preserve the existing separation between Flask HTTP handling in `app.py` and voice-processing logic in `voice_service.py`.
+- Keep the Flask HTTP handling, voice-processing logic, and embedded web assets together in `single_app.py`.
 - Keep provider-specific errors wrapped as `VoiceProcessingError` and expose safe, user-facing messages.
 - Validate and normalize conversation history at the service boundary; do not trust client-supplied state.
 - Do not commit API keys, secrets, or `.env`. Use environment variables and update `.env.sample` and the README configuration table when adding settings.
